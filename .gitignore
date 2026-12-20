@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- MarioIdentifier: large files go to Hugging Face, not GitHub ---
+data/
+models/
+
+# Weight files anywhere in the project
+*.pth
+*.pt
+*.safetensors
+*.ckpt
+
+# Metadata created by "hf download --local-dir"
+.cache/huggingface/
+
+# Editor settings
+.vscode/
