@@ -1,9 +1,10 @@
+from pathlib import Path
+
 import torch
 import torchvision.models as models
-import os
 
 # Path to the saved model
-model_path = os.path.join(os.path.dirname(__file__), 'models', 'vgg19.pth')
+model_path = Path(__file__).resolve().parent.parent / 'models' / 'vgg19.pth'
 
 # Create the VGG19 model architecture
 vgg19 = models.vgg19()

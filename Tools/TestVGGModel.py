@@ -5,7 +5,10 @@ from PIL import Image
 import os
 import glob
 import json
+from pathlib import Path
 from urllib.request import urlopen
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Load ImageNet class labels
 print("Loading ImageNet class labels...")
@@ -25,7 +28,7 @@ def get_class_name(class_id):
     return f"Unknown (ID: {class_id})"
 
 # Path to the saved model
-model_path = os.path.join(os.path.dirname(__file__), 'models', 'vgg19.pth')
+model_path = PROJECT_ROOT / 'models' / 'vgg19.pth'
 
 # Load the VGG19 model
 print("Loading VGG19 model...")
@@ -68,12 +71,12 @@ print("=" * 80)
 print("TEST 2: Real Images from Mario Dataset")
 print("=" * 80)
 # Test with actual images from your data folder
-mario_image_dir = os.path.join(os.path.dirname(__file__), 'data', 'MarioImagesRaw')
+mario_image_dir = PROJECT_ROOT / 'data' / 'MarioImagesRaw'
 image_extensions = ['*.png', '*.jpg', '*.jpeg', '*.webp', '*.avif']
 image_paths = []
 
 for ext in image_extensions:
-    image_paths.extend(glob.glob(os.path.join(mario_image_dir, ext)))
+    image_paths.extend(glob.glob(str(mario_image_dir / ext)))
 
 if image_paths:
     print(f"Found {len(image_paths)} images. Testing first 3:\n")

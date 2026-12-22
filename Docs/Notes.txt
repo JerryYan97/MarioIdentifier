@@ -1,0 +1,2 @@
+Hugging Face Upload Model:
+hf upload USERNAME/mario-identifier .\models\marioc_trained.pth marioc.pth
