@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tools"))
 
 from ExportWebDataset import export
-from MarioCTraining import atomic_save, create_run_directory, dataset_files, evaluate, main, make_loader, train
+from MarioCTraining import atomic_save, checkpoint, create_run_directory, dataset_files, evaluate, main, make_loader, train
 from WebDatasetLoader import load_local_dataset
 
 
@@ -62,7 +62,7 @@ class TrainingTests(unittest.TestCase):
             export(data, self.dataset, 2, 42)
         self.config = {
             "data_dir": str(self.dataset), "device": "cpu", "seed": 42, "epochs": 2,
-            "batch_size": 2, "shuffle_buffer": 3, "save_every": 2, "learning_rate": 0.01, "num_workers": 0,
+            "batch_size": 2, "shuffle_buffer": 3, "save_every_epochs": 5, "learning_rate": 0.01, "num_workers": 0,
         }
 
     def initial_state(self) -> dict:
@@ -145,6 +145,91 @@ class TrainingTests(unittest.TestCase):
         saved = torch.load(run_dir / "latest.pth", weights_only=True)
         self.assertEqual((saved["epoch"], saved["batches"], saved["train_count"]), (0, 3, 5))
 
+    def test_checkpoints_and_best_model_use_checkpoint_epochs(self) -> None:
+        run = self.root / "schedule"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"]["epochs"] = 11
+        model, optimizer = self.make_model()
+        saved = []
+
+        def capture_checkpoint(current, model, optimizer, path):
+            saved.append((current["epoch"], current["batches"]))
+            checkpoint(current, model, optimizer, path)
+
+        losses = [1.0, 0.1, 0.2, 0.3, 0.5, 0.01, 0.9, 0.8, 0.7, 0.4, 0.3]
+        validation = [{"loss": loss, "accuracy": 0.5, "precision": 0.5, "recall": 0.5} for loss in losses]
+        with mock.patch("MarioCTraining.checkpoint", side_effect=capture_checkpoint), \
+             mock.patch("MarioCTraining.evaluate", side_effect=validation), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(train(state, model, optimizer, run, lambda: False))
+        self.assertEqual(saved, [(5, 0), (10, 0), (11, 0)])
+        latest = torch.load(run / "latest.pth", weights_only=True)
+        self.assertEqual((latest["epoch"], latest["best_loss"]), (11, 0.3))
+        self.assertEqual(latest["history"][5]["loss"], 0.01)
+        self.assertTrue((run / "best.pth").is_file())
+
+    def test_failure_after_checkpoint_preserves_five_epoch_progress(self) -> None:
+        run = self.root / "failure"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"]["epochs"] = 7
+        model, optimizer = self.make_model()
+        metric = {"loss": 0.5, "accuracy": 0.5, "precision": 0.5, "recall": 0.5}
+        with mock.patch("MarioCTraining.evaluate", side_effect=[metric] * 5 + [RuntimeError("failure")]), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "failure"):
+            train(state, model, optimizer, run, lambda: False)
+        latest = torch.load(run / "latest.pth", weights_only=True)
+        self.assertEqual((latest["epoch"], len(latest["history"])), (5, 5))
+
+    def test_failure_before_first_checkpoint_has_no_resume_file(self) -> None:
+        run = self.root / "early-failure"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"]["epochs"] = 7
+        model, optimizer = self.make_model()
+        with mock.patch("MarioCTraining.evaluate", side_effect=RuntimeError("failure")), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "failure"):
+            train(state, model, optimizer, run, lambda: False)
+        self.assertFalse((run / "latest.pth").exists())
+
+    def test_custom_epoch_interval(self) -> None:
+        run = self.root / "custom-schedule"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"].update(epochs=3, save_every_epochs=2)
+        model, optimizer = self.make_model()
+        saved = []
+
+        def capture_checkpoint(current, model, optimizer, path):
+            saved.append(current["epoch"])
+            checkpoint(current, model, optimizer, path)
+
+        with mock.patch("MarioCTraining.checkpoint", side_effect=capture_checkpoint), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(train(state, model, optimizer, run, lambda: False))
+        self.assertEqual(saved, [2, 3])
+
+    def test_stop_before_first_checkpoint_saves_progress_without_best_model(self) -> None:
+        run = self.root / "stop-early"
+        run.mkdir()
+        model, optimizer = self.make_model()
+        steps = 0
+        original_step = optimizer.step
+
+        def count_step(*args, **kwargs):
+            nonlocal steps
+            result = original_step(*args, **kwargs)
+            steps += 1
+            return result
+
+        with mock.patch.object(optimizer, "step", side_effect=count_step), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(train(self.initial_state(), model, optimizer, run, lambda: steps == 4))
+        saved = torch.load(run / "latest.pth", weights_only=True)
+        self.assertEqual((saved["epoch"], saved["batches"]), (1, 1))
+        self.assertFalse((run / "best.pth").exists())
+
     def test_predecoded_data_trains_like_png_data(self) -> None:
         cached = self.root / "predecoded"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -221,10 +306,17 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual((saved["epoch"], saved["batches"]), (0, 1))
             self.assertEqual(saved["config"]["num_workers"], 0)
             del saved["config"]["num_workers"]
+            del saved["config"]["save_every_epochs"]
+            saved["config"]["save_every"] = 1
             torch.save(saved, latest)
-            with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001")]):
+            with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001")]), \
+                 mock.patch("MarioCTraining.checkpoint", wraps=checkpoint) as checkpoint_mock:
                 main()
-            self.assertEqual(torch.load(latest, weights_only=True)["epoch"], 1)
+            self.assertEqual(checkpoint_mock.call_count, 1)
+            resumed = torch.load(latest, weights_only=True)
+            self.assertEqual(resumed["epoch"], 1)
+            self.assertEqual(resumed["config"]["save_every_epochs"], 5)
+            self.assertNotIn("save_every", resumed["config"])
             self.assertTrue((runs / "v001" / "best.pth").is_file())
             with mock.patch.object(sys, "argv", args):
                 main()
@@ -254,6 +346,10 @@ class TrainingTests(unittest.TestCase):
             with mock.patch.object(sys, "argv", args + ["--num-workers", "-1"]), \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main()
+            for option in (["--save-every-epochs", "0"], ["--save-every", "100"]):
+                with self.subTest(option=option), mock.patch.object(sys, "argv", args + option), \
+                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main()
             with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", "run", "--num-workers", "2"]), \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main()

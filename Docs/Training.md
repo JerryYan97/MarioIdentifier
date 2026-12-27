@@ -19,7 +19,7 @@ classifier layer, and trains with Adam and binary cross-entropy with logits.
 It uses CUDA when available, otherwise CPU. Each new run gets the next
 available directory under `models\runs`, such as `v001`. Use `--runs-dir`,
 `--data-dir`, `--initial-weights`, `--device`, `--learning-rate`,
-`--shuffle-buffer`, `--seed`, and `--save-every` to change the defaults.
+`--shuffle-buffer`, `--seed`, and `--save-every-epochs` to change the defaults.
 Keep the dataset and its split assignments fixed throughout a run.
 
 The training and validation loaders default to half the logical CPU count
@@ -33,17 +33,25 @@ Each run contains:
 
 - `latest.pth`: model and optimizer state, configuration, progress, random
   state, and per-epoch training and validation metrics.
-- `best.pth`: the plain model state dictionary with the lowest validation loss;
-  it can be loaded using `MarioC.LoadMarioC`.
+- `best.pth`: the plain model state dictionary with the lowest validation loss
+  among checkpoint epochs and the final epoch; it can be loaded using
+  `MarioC.LoadMarioC`. Validation results from other epochs are not considered.
 
 The script prints loss, accuracy, precision and recall after each epoch.
 Precision and recall are zero when their denominator is zero. Reserve the test
 split for a separate final evaluation; training does not read it.
 
 Press Ctrl+C during training to request a checkpoint and stop at the next safe
-batch boundary. A checkpoint is also saved every 100 batches by default and
-after every epoch. A forced termination, crash or power failure cannot be
-handled; resume from the most recent checkpoint instead. Resume the same
+batch boundary. A checkpoint is also saved every five completed epochs by
+default and at the final epoch. Use `--save-every-epochs N` on a new run to
+change the interval. Best-model selection happens only at these scheduled
+checkpoints and the final epoch; a Ctrl+C checkpoint does not select a new best
+model. Consequently, `best.pth` may not exist yet if training is interrupted
+before the first scheduled checkpoint. If a run crashes before its first
+scheduled checkpoint or a Ctrl+C save, it has no `latest.pth` to resume from.
+A forced termination, crash or power failure cannot be handled; up to five
+epochs of progress may be lost with the default interval. Resume from the most
+recent checkpoint instead. Resume the same
 version and configuration with:
 
 ```powershell
@@ -62,3 +70,6 @@ Checkpoints should only be loaded from trusted sources.
 The loader worker count is saved with each new run and cannot be changed on
 resume. Older checkpoints without this setting resume with zero workers, as
 before, so that their batch order is not changed.
+Older checkpoints with the former batch-based `--save-every` setting switch to
+five-epoch checkpoints when resumed. Previously saved `best.pth` remains eligible
+as the best model. The old batch-based option is no longer supported.

@@ -1,5 +1,6 @@
 import contextlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,9 +23,9 @@ class GenerateManifestTests(unittest.TestCase):
     def image(self, source: str, name: str, contents: bytes) -> None:
         (self.data / source / name).write_bytes(contents)
 
-    def generate(self, allow_removed: bool = False) -> dict:
+    def generate(self, allow_removed: bool = False, imagenet_count: int | None = None) -> dict:
         with contextlib.redirect_stdout(None):
-            generate(self.data, self.output, 42, allow_removed)
+            generate(self.data, self.output, 42, allow_removed, imagenet_count)
         return json.loads(self.output.read_text(encoding="utf-8"))
 
     def flatten(self, manifest: dict) -> dict:
@@ -69,6 +70,52 @@ class GenerateManifestTests(unittest.TestCase):
             self.generate()
         self.assertEqual(json.loads(self.output.read_text(encoding="utf-8")), records)
         self.assertEqual(self.generate(allow_removed=True), {split: [] for split in SPLITS})
+
+    def test_imagenet_limit_preserves_other_sources_and_existing_splits(self) -> None:
+        for source in SOURCES:
+            for index in range(10):
+                self.image(source, f"{index}.png", f"{source}{index}".encode())
+        original = self.flatten(self.generate())
+        limited = self.flatten(self.generate(imagenet_count=4))
+        for source in SOURCES:
+            source_paths = [path for path in limited if Path(path).parts[0] == source]
+            self.assertEqual(len(source_paths), 4 if source == "ImageNetNotMario" else 10)
+        self.assertEqual(limited, {path: original[path] for path in limited})
+        self.assertEqual(limited, self.flatten(self.generate(imagenet_count=4)))
+        expanded = self.flatten(self.generate(imagenet_count=6))
+        self.assertEqual(limited, {path: expanded[path] for path in limited})
+        self.assertEqual(len(expanded), 26)
+        no_imagenet = self.flatten(self.generate(imagenet_count=0))
+        self.assertEqual(len(no_imagenet), 20)
+        self.assertTrue(all(Path(path).parts[0] != "ImageNetNotMario" for path in no_imagenet))
+
+    def test_imagenet_limit_rejects_invalid_counts_without_writing(self) -> None:
+        self.image("ImageNetNotMario", "image.jpg", b"image")
+        original = self.generate()
+        for count in (-1, 2):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                self.generate(imagenet_count=count)
+            self.assertEqual(json.loads(self.output.read_text(encoding="utf-8")), original)
+
+    def test_imagenet_limit_does_not_hide_missing_images(self) -> None:
+        self.image("ImageNetNotMario", "image.jpg", b"image")
+        self.generate()
+        (self.data / "ImageNetNotMario" / "image.jpg").unlink()
+        with self.assertRaisesRegex(ValueError, "--allow-removed"):
+            self.generate(imagenet_count=0)
+
+    def test_imagenet_limit_cli(self) -> None:
+        self.image("ImageNetNotMario", "first.jpg", b"first")
+        self.image("ImageNetNotMario", "second.jpg", b"second")
+        command = [
+            sys.executable, str(Path(__file__).resolve().parent.parent / "Tools" / "GenerateManifest.py"),
+            "--data-dir", str(self.data), "--imagenet-count",
+        ]
+        subprocess.run(command + ["1"], check=True, capture_output=True, text=True)
+        self.assertEqual(len(self.flatten(json.loads(self.output.read_text(encoding="utf-8")))), 1)
+        result = subprocess.run(command + ["-1"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--imagenet-count must be non-negative", result.stderr)
 
     def test_migrates_list_without_changing_assignments(self) -> None:
         self.image("MarioImagesRaw", "first.png", b"first")

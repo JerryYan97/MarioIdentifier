@@ -23,6 +23,19 @@ The script reads images recursively from `MarioImagesRaw`,
 AVIF, BMP, GIF, JPEG, PNG, and WebP; your training image loader must also
 support the formats you use.
 
+To include a specific number of ImageNet images while keeping all Mario and
+other Nintendo images, use:
+
+```powershell
+python .\Tools\GenerateManifest.py --imagenet-count 100
+```
+
+The default includes all ImageNet images; zero excludes them. The requested
+count cannot exceed the number available. ImageNet images are selected using
+the seed (default 42), so selection is repeatable for the same files and seed.
+Changing the count or seed can exclude previously recorded ImageNet images
+without requiring `--allow-removed`; retained images keep their split assignments.
+
 The initial split targets 70%/15%/15% per source using seed 42. Rerunning the
 script preserves existing assignments and assigns only new images. Exact
 byte-for-byte duplicates stay in the same split, so actual proportions can

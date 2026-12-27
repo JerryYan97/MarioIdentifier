@@ -72,7 +72,11 @@ def split_targets(total: int) -> dict[str, int]:
     return dict(zip(SPLITS, counts))
 
 
-def generate(data_dir: Path, output: Path, seed: int, allow_removed: bool) -> None:
+def generate(
+    data_dir: Path, output: Path, seed: int, allow_removed: bool, imagenet_count: int | None = None
+) -> None:
+    if imagenet_count is not None and imagenet_count < 0:
+        raise ValueError("ImageNet image count must be non-negative.")
     previous = load_manifest(output)
     groups = defaultdict(list)
     paths = set()
@@ -82,11 +86,20 @@ def generate(data_dir: Path, output: Path, seed: int, allow_removed: bool) -> No
         directory = data_dir / source
         if not directory.is_dir():
             raise FileNotFoundError(f"Image directory not found: {directory}")
-        for image in sorted(directory.rglob("*")):
-            if not image.is_file() or image.suffix.lower() not in EXTENSIONS:
-                continue
+        images = [
+            image for image in sorted(directory.rglob("*"))
+            if image.is_file() and image.suffix.lower() in EXTENSIONS
+        ]
+        paths.update(str(image.relative_to(data_dir)) for image in images)
+        if source == "ImageNetNotMario" and imagenet_count is not None:
+            if imagenet_count > len(images):
+                raise ValueError(
+                    f"Requested {imagenet_count} ImageNet images, but only {len(images)} are available."
+                )
+            random.Random(seed).shuffle(images)
+            images = images[:imagenet_count]
+        for image in images:
             relative = str(image.relative_to(data_dir))
-            paths.add(relative)
             source_totals[source] += 1
             old = previous.get(relative)
             if old is not None and old["label"] != label:
@@ -162,6 +175,11 @@ def generate(data_dir: Path, output: Path, seed: int, allow_removed: bool) -> No
     print(f"Saved {len(records):,} records to {output}")
     if removed:
         print(f"Removed {len(removed):,} missing records from the manifest.")
+    excluded = previous.keys() & paths - {
+        path for images in groups.values() for path, _, _ in images
+    }
+    if excluded:
+        print(f"Excluded {len(excluded):,} previously recorded image(s) due to the ImageNet limit.")
     for source in SOURCES:
         counts = ", ".join(f"{split}={assigned[source][split]:,}" for split in SPLITS)
         print(f"{source}: {counts}")
@@ -173,12 +191,19 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Manifest path (default: DATA_DIR\\manifest.json).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for assigning new images.")
     parser.add_argument(
+        "--imagenet-count",
+        type=int,
+        help="Number of ImageNetNotMario images to include (default: all).",
+    )
+    parser.add_argument(
         "--allow-removed", action="store_true", help="Remove records for images no longer present."
     )
     args = parser.parse_args()
     data_dir = args.data_dir.resolve()
     output = args.output.resolve() if args.output else data_dir / "manifest.json"
-    generate(data_dir, output, args.seed, args.allow_removed)
+    if args.imagenet_count is not None and args.imagenet_count < 0:
+        parser.error("--imagenet-count must be non-negative")
+    generate(data_dir, output, args.seed, args.allow_removed, args.imagenet_count)
 
 
 if __name__ == "__main__":

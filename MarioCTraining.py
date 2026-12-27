@@ -112,6 +112,10 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device, stopped
 
 def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_dir: Path, stopped) -> bool:
     config = state["config"]
+    config.setdefault("save_every_epochs", 5)
+    config.pop("save_every", None)
+    if config["save_every_epochs"] < 1:
+        raise ValueError("Checkpoint interval must be positive")
     device = torch.device(config["device"])
     transform = transforms.Compose([
         transforms.Resize((224, 224)),
@@ -125,7 +129,6 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
     validation_data = load_local_dataset(Path(config["data_dir"]), "validation", transform=transform)
     loss_fn = nn.BCEWithLogitsLoss()
     latest = run_dir / "latest.pth"
-    checkpoint(state, model, optimizer, latest)
 
     while state["epoch"] < config["epochs"]:
         epoch = state["epoch"]
@@ -157,10 +160,9 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
             state["train_loss_sum"] += loss.item() * count
             state["train_count"] += count
             state["batches"] += 1
-            if stopped() or state["batches"] % config["save_every"] == 0:
+            if stopped():
                 checkpoint(state, model, optimizer, latest)
-                if stopped():
-                    return False
+                return False
 
         if state["train_count"] == 0:
             raise ValueError("Training dataset is empty")
@@ -172,7 +174,8 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
             checkpoint(state, model, optimizer, latest)
             return False
         metrics = {"epoch": epoch + 1, "train_loss": state["train_loss_sum"] / state["train_count"], **validation}
-        if state["best_loss"] is None or validation["loss"] < state["best_loss"]:
+        checkpoint_due = (epoch + 1) % config["save_every_epochs"] == 0 or epoch + 1 == config["epochs"]
+        if checkpoint_due and (state["best_loss"] is None or validation["loss"] < state["best_loss"]):
             atomic_save(model.state_dict(), run_dir / "best.pth")
             state["best_loss"] = validation["loss"]
         state["history"].append(metrics)
@@ -183,14 +186,17 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
             f"recall={metrics['recall']:.4f}", flush=True,
         )
         state.update(epoch=epoch + 1, batches=0, train_loss_sum=0.0, train_count=0)
-        checkpoint(state, model, optimizer, latest)
+        if checkpoint_due or stopped():
+            checkpoint(state, model, optimizer, latest)
         if stopped():
             return False
     return True
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train MarioC with versioned, resumable checkpoints.")
+    parser = argparse.ArgumentParser(
+        description="Train MarioC with versioned, resumable checkpoints.", allow_abbrev=False
+    )
     parser.add_argument("--resume", type=Path, help="Resume a run directory using its latest.pth.")
     parser.add_argument("--data-dir", type=Path, help="WebDataset shard directory.")
     parser.add_argument("--initial-weights", type=Path, help="Initial MarioC state dictionary.")
@@ -204,7 +210,7 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, help="Adam learning rate.")
     parser.add_argument("--shuffle-buffer", type=int, help="Streaming shuffle buffer size; 0 disables shuffle.")
     parser.add_argument("--seed", type=int, help="Random seed.")
-    parser.add_argument("--save-every", type=int, help="Save a checkpoint every N training batches.")
+    parser.add_argument("--save-every-epochs", type=int, help="Checkpoint every N completed epochs (default: 5).")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="Training device (default: auto).")
     args = parser.parse_args()
 
@@ -212,7 +218,7 @@ def main() -> None:
 
     training_options = (
         "data_dir", "initial_weights", "runs_dir", "epochs", "batch_size", "num_workers",
-        "learning_rate", "shuffle_buffer", "seed", "save_every", "device",
+        "learning_rate", "shuffle_buffer", "seed", "save_every_epochs", "device",
     )
     if args.resume:
         if any(getattr(args, name) is not None for name in training_options):
@@ -231,11 +237,11 @@ def main() -> None:
             "learning_rate": 0.001 if args.learning_rate is None else args.learning_rate,
             "shuffle_buffer": 1000 if args.shuffle_buffer is None else args.shuffle_buffer,
             "seed": 42 if args.seed is None else args.seed,
-            "save_every": 100 if args.save_every is None else args.save_every,
+            "save_every_epochs": 5 if args.save_every_epochs is None else args.save_every_epochs,
             "device": args.device or ("cuda" if torch.cuda.is_available() else "cpu"),
             "initial_weights": str((args.initial_weights or ROOT / "models" / "marioc_initial.pth").resolve()),
         }
-        if config["epochs"] < 1 or config["batch_size"] < 1 or config["save_every"] < 1:
+        if config["epochs"] < 1 or config["batch_size"] < 1 or config["save_every_epochs"] < 1:
             parser.error("epochs, batch size and save interval must be positive")
         if config["num_workers"] < 0:
             parser.error("num workers cannot be negative")
