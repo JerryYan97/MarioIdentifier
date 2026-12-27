@@ -3,7 +3,9 @@ import os
 import re
 import signal
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -12,7 +14,6 @@ from torchvision import transforms
 
 from MarioC import MarioC
 from WebDatasetLoader import load_local_dataset
-
 
 ROOT = Path(__file__).resolve().parent
 
@@ -110,70 +111,140 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device, stopped
     }
 
 
-def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_dir: Path, stopped) -> bool:
+class TrainingProfiler:
+    def __init__(self, enabled: bool, device: torch.device) -> None:
+        self.enabled = enabled
+        self.device = device
+        self.started = perf_counter()
+        self.times: dict[str, float] = {}
+
+    @contextmanager
+    def section(self, name: str, *, cuda: bool = False):
+        if not self.enabled:
+            yield
+            return
+        if cuda and self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        started = perf_counter()
+        try:
+            yield
+        finally:
+            if cuda and self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            self.times[name] = self.times.get(name, 0.0) + perf_counter() - started
+
+    def report(self, label: str) -> None:
+        if not self.enabled:
+            return
+        elapsed = perf_counter() - self.started
+        print(f"\nTraining profile ({label}, cumulative): {elapsed:.3f}s wall time", flush=True)
+        for name, duration in sorted(self.times.items(), key=lambda item: item[1], reverse=True):
+            print(f"  {name}: {duration:.3f}s ({duration / elapsed * 100:.1f}%)", flush=True)
+        print(f"  Other / profiling overhead: {max(0.0, elapsed - sum(self.times.values())):.3f}s", flush=True)
+
+
+def train(
+    state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_dir: Path, stopped, *,
+    profile: bool = False,
+) -> bool:
+    profiler = TrainingProfiler(profile, torch.device(state["config"]["device"]))
+    try:
+        return _train(state, model, optimizer, run_dir, stopped, profiler)
+    finally:
+        profiler.report("finished or stopped")
+
+
+def _train(
+    state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_dir: Path, stopped,
+    profiler: TrainingProfiler,
+) -> bool:
     config = state["config"]
     device = torch.device(config["device"])
-    transform = transforms.Compose([
-        transforms.Resize((224, 224)),
-        transforms.ToTensor(),
-        transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
-    ])
-    train_data = load_local_dataset(
-        Path(config["data_dir"]), "train", transform=transform,
-        shuffle_buffer=config["shuffle_buffer"], seed=config["seed"],
-    )
-    validation_data = load_local_dataset(Path(config["data_dir"]), "validation", transform=transform)
+    with profiler.section("Dataset setup"):
+        transform = transforms.Compose([
+            transforms.Resize((224, 224)),
+            transforms.ToTensor(),
+            transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+        ])
+        train_data = load_local_dataset(
+            Path(config["data_dir"]), "train", transform=transform,
+            shuffle_buffer=config["shuffle_buffer"], seed=config["seed"],
+        )
+        validation_data = load_local_dataset(Path(config["data_dir"]), "validation", transform=transform)
     loss_fn = nn.BCEWithLogitsLoss()
     latest = run_dir / "latest.pth"
-    checkpoint(state, model, optimizer, latest)
+    profiled_batches = 0
+    with profiler.section("Checkpoint saving", cuda=True):
+        checkpoint(state, model, optimizer, latest)
 
     while state["epoch"] < config["epochs"]:
         epoch = state["epoch"]
-        train_data.set_epoch(epoch)
-        loader = make_loader(train_data, config["batch_size"], config["seed"] + epoch, config.get("num_workers", 0))
-        iterator = iter(loader)
+        with profiler.section("Loader setup"):
+            train_data.set_epoch(epoch)
+            loader = make_loader(train_data, config["batch_size"], config["seed"] + epoch, config.get("num_workers", 0))
+            iterator = iter(loader)
         for _ in range(state["batches"]):
             if stopped():
-                checkpoint(state, model, optimizer, latest)
+                with profiler.section("Checkpoint saving", cuda=True):
+                    checkpoint(state, model, optimizer, latest)
                 return False
             try:
-                next(iterator)
+                with profiler.section("Resume replay"):
+                    next(iterator)
             except StopIteration as exc:
                 raise RuntimeError("Dataset ended before the saved batch; cannot resume") from exc
 
         model.train()
-        for batch in iterator:
+        while True:
+            with profiler.section("Data wait"):
+                try:
+                    batch = next(iterator)
+                except StopIteration:
+                    break
             if stopped():
-                checkpoint(state, model, optimizer, latest)
+                with profiler.section("Checkpoint saving", cuda=True):
+                    checkpoint(state, model, optimizer, latest)
                 return False
-            images = batch["image"].to(device)
-            labels = batch["label"].to(device=device, dtype=torch.float32).reshape(-1)
-            optimizer.zero_grad(set_to_none=True)
-            logits = model(images).reshape(-1)
-            loss = loss_fn(logits, labels)
-            loss.backward()
-            optimizer.step()
-            count = labels.numel()
-            state["train_loss_sum"] += loss.item() * count
-            state["train_count"] += count
-            state["batches"] += 1
+            with profiler.section("Device transfer", cuda=True):
+                images = batch["image"].to(device)
+                labels = batch["label"].to(device=device, dtype=torch.float32).reshape(-1)
+            with profiler.section("Forward and loss", cuda=True):
+                optimizer.zero_grad(set_to_none=True)
+                logits = model(images).reshape(-1)
+                loss = loss_fn(logits, labels)
+            with profiler.section("Backward", cuda=True):
+                loss.backward()
+            with profiler.section("Optimizer step", cuda=True):
+                optimizer.step()
+            with profiler.section("Training metrics", cuda=True):
+                count = labels.numel()
+                state["train_loss_sum"] += loss.item() * count
+                state["train_count"] += count
+                state["batches"] += 1
+                profiled_batches += 1
             if stopped() or state["batches"] % config["save_every"] == 0:
-                checkpoint(state, model, optimizer, latest)
+                with profiler.section("Checkpoint saving", cuda=True):
+                    checkpoint(state, model, optimizer, latest)
                 if stopped():
                     return False
+            if profiler.enabled and (profiled_batches == 1 or profiled_batches % 100 == 0):
+                profiler.report(f"epoch {epoch + 1}, batch {state['batches']}")
 
         if state["train_count"] == 0:
             raise ValueError("Training dataset is empty")
-        validation = evaluate(
-            model, make_loader(validation_data, config["batch_size"], config["seed"], config.get("num_workers", 0)),
-            device, stopped,
-        )
+        with profiler.section("Validation (loading and compute)", cuda=True):
+            validation = evaluate(
+                model, make_loader(validation_data, config["batch_size"], config["seed"], config.get("num_workers", 0)),
+                device, stopped,
+            )
         if validation is None:
-            checkpoint(state, model, optimizer, latest)
+            with profiler.section("Checkpoint saving", cuda=True):
+                checkpoint(state, model, optimizer, latest)
             return False
         metrics = {"epoch": epoch + 1, "train_loss": state["train_loss_sum"] / state["train_count"], **validation}
         if state["best_loss"] is None or validation["loss"] < state["best_loss"]:
-            atomic_save(model.state_dict(), run_dir / "best.pth")
+            with profiler.section("Checkpoint saving", cuda=True):
+                atomic_save(model.state_dict(), run_dir / "best.pth")
             state["best_loss"] = validation["loss"]
         state["history"].append(metrics)
         print(
@@ -183,7 +254,9 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
             f"recall={metrics['recall']:.4f}", flush=True,
         )
         state.update(epoch=epoch + 1, batches=0, train_loss_sum=0.0, train_count=0)
-        checkpoint(state, model, optimizer, latest)
+        with profiler.section("Checkpoint saving", cuda=True):
+            checkpoint(state, model, optimizer, latest)
+        profiler.report(f"epoch {epoch + 1} complete")
         if stopped():
             return False
     return True
@@ -206,6 +279,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, help="Random seed.")
     parser.add_argument("--save-every", type=int, help="Save a checkpoint every N training batches.")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="Training device (default: auto).")
+    parser.add_argument("--profile", action="store_true", help="Print cumulative training time breakdowns.")
     args = parser.parse_args()
 
     print("CUDA available:", torch.cuda.is_available())
@@ -284,7 +358,7 @@ def main() -> None:
             f"Run: {run_dir} (device: {config['device']}, data workers: {config.get('num_workers', 0)})",
             flush=True,
         )
-        completed = train(state, model, optimizer, run_dir, lambda: interrupted)
+        completed = train(state, model, optimizer, run_dir, lambda: interrupted, profile=args.profile)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
     print("Training complete." if completed else f"Interrupted. Resume with --resume \"{run_dir}\"")

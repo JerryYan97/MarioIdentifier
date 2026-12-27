@@ -29,6 +29,26 @@ most one worker per shard, so additional workers may remain idle. More workers
 also use more memory and can be slower, particularly on Windows; compare epoch
 times for your machine.
 
+To see where training time is spent, add `--profile`:
+
+```powershell
+python .\MarioCTraining.py --num-workers 4 --profile
+python .\MarioCTraining.py --resume .\models\runs\v001 --profile
+```
+
+The script prints cumulative wall-clock timings after the first training batch,
+after every 100 batches processed in this invocation, after each epoch, and
+when training stops. The first report includes startup and worker warmup. It
+separates data wait, device transfer, forward/loss, backward, optimizer,
+checkpoint saving, and other
+stages. Validation combines its loading and computation. Resume replay is
+reported separately, and total time covers the training function, not initial
+model loading. Other work and timing overhead appear as an unmeasured remainder.
+On CUDA, profiling synchronizes the GPU around measured GPU stages; this makes
+their timings meaningful but can slow training and change overlap. Use an
+unprofiled run to measure normal throughput. Profiling is off by default and
+can be enabled on resume without changing the saved run configuration.
+
 Each run contains:
 
 - `latest.pth`: model and optimizer state, configuration, progress, random

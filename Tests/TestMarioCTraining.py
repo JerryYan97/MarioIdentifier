@@ -173,6 +173,77 @@ class TrainingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty"):
             evaluate(model, [], torch.device("cpu"), lambda: False)
 
+    def test_profile_reports_timings_without_changing_training(self) -> None:
+        results = []
+        for enabled in (False, True):
+            run = self.root / f"profile-{enabled}"
+            run.mkdir()
+            state = self.initial_state()
+            state["config"]["epochs"] = 1
+            model, optimizer = self.make_model()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertTrue(train(state, model, optimizer, run, lambda: False, profile=enabled))
+            if enabled:
+                for label in (
+                    "Training profile (epoch 1, batch 1", "Training profile (epoch 1 complete",
+                    "Data wait:", "Device transfer:",
+                    "Forward and loss:", "Backward:", "Optimizer step:", "Checkpoint saving:",
+                    "Validation (loading and compute):", "Other / profiling overhead:",
+                ):
+                    self.assertIn(label, output.getvalue())
+            else:
+                self.assertNotIn("Training profile", output.getvalue())
+            results.append(torch.load(run / "latest.pth", weights_only=True))
+        self.assertEqual(results[0]["history"], results[1]["history"])
+        for name, value in results[0]["model"].items():
+            torch.testing.assert_close(value, results[1]["model"][name], rtol=0, atol=0)
+
+    def test_profile_prints_when_interrupted(self) -> None:
+        run = self.root / "interrupted-profile"
+        run.mkdir()
+        model, optimizer = self.make_model()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertFalse(train(self.initial_state(), model, optimizer, run, lambda: True, profile=True))
+        self.assertIn("Training profile (finished or stopped", output.getvalue())
+        self.assertTrue((run / "latest.pth").is_file())
+
+    def test_profile_reports_after_100_batches(self) -> None:
+        class ProfileDataset(Dataset):
+            def __len__(self) -> int:
+                return 100
+
+            def __getitem__(self, index: int) -> dict:
+                return {"image": torch.ones(3, 4, 4), "label": index % 2}
+
+            def set_epoch(self, epoch: int) -> None:
+                pass
+
+        run = self.root / "profile-progress"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"].update(epochs=1, batch_size=1, save_every=101)
+        model, optimizer = self.make_model()
+        output = io.StringIO()
+        with mock.patch("MarioCTraining.load_local_dataset", return_value=ProfileDataset()), \
+             contextlib.redirect_stdout(output):
+            self.assertTrue(train(state, model, optimizer, run, lambda: False, profile=True))
+        self.assertIn("Training profile (epoch 1, batch 100", output.getvalue())
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_cuda_profiling_synchronizes_gpu(self) -> None:
+        run = self.root / "cuda-profile"
+        run.mkdir()
+        state = self.initial_state()
+        state["config"].update(device="cuda", epochs=1)
+        model, optimizer = self.make_model()
+        model.to("cuda")
+        with mock.patch("torch.cuda.synchronize", wraps=torch.cuda.synchronize) as synchronize, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(train(state, model, optimizer, run, lambda: False, profile=True))
+        self.assertGreater(synchronize.call_count, 0)
+
     def test_versions_and_changed_shards(self) -> None:
         runs = self.root / "runs"
         self.assertEqual(create_run_directory(runs).name, "v001")
@@ -222,7 +293,7 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(saved["config"]["num_workers"], 0)
             del saved["config"]["num_workers"]
             torch.save(saved, latest)
-            with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001")]):
+            with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001"), "--profile"]):
                 main()
             self.assertEqual(torch.load(latest, weights_only=True)["epoch"], 1)
             self.assertTrue((runs / "v001" / "best.pth").is_file())
