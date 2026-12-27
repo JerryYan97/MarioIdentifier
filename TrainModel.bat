@@ -1,0 +1,1 @@
+python .\MarioCTraining.py --epochs 10 --batch-size 4 --data-dir .\data\webdataset

@@ -69,3 +69,6 @@ Install PyTorch and torchvision separately for this example. Set
 normally use the default of zero. For different training shuffle orders across
 epochs, call `train.set_epoch(epoch)` before iterating. Splits without shards
 raise an error rather than returning an empty dataset.
+
+For the training script, checkpoints, and versioned runs, see
+[Training MarioC](Training.md).
