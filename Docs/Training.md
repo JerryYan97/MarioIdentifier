@@ -4,6 +4,8 @@ First prepare the WebDataset train and validation shards as described in
 [WebDataset.md](WebDataset.md), and create `models\marioc_initial.pth` with
 `python .\Tools\InitMarioC.py`. The training environment needs PyTorch,
 torchvision, Pillow and Hugging Face Datasets.
+Optionally, prepare the predecoded cache described there and pass its directory
+with `--data-dir` to a new run.
 
 From the project root:
 
@@ -19,6 +21,13 @@ available directory under `models\runs`, such as `v001`. Use `--runs-dir`,
 `--data-dir`, `--initial-weights`, `--device`, `--learning-rate`,
 `--shuffle-buffer`, `--seed`, and `--save-every` to change the defaults.
 Keep the dataset and its split assignments fixed throughout a run.
+
+The training and validation loaders default to half the logical CPU count
+(at least one worker). Use `--num-workers 4` to set the worker count, or
+`--num-workers 0` to load in the main process. Streaming datasets can use at
+most one worker per shard, so additional workers may remain idle. More workers
+also use more memory and can be slower, particularly on Windows; compare epoch
+times for your machine.
 
 Each run contains:
 
@@ -50,3 +59,6 @@ validation an interrupt saves training progress and validation is repeated on
 resume. A completed run does not start another epoch when resumed; start a new
 version with `--initial-weights` pointing to its `best.pth` to train further.
 Checkpoints should only be loaded from trusted sources.
+The loader worker count is saved with each new run and cannot be changed on
+resume. Older checkpoints without this setting resume with zero workers, as
+before, so that their batch order is not changed.

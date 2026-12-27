@@ -1,1 +1,1 @@
-python .\MarioCTraining.py --epochs 10 --batch-size 4 --data-dir .\data\webdataset
+python .\MarioCTraining.py --data-dir .\data\webdataset-predecoded --epochs 10 --batch-size 128

@@ -11,12 +11,15 @@ from unittest import mock
 import torch
 from PIL import Image
 from torch import nn
+from torch.utils.data import Dataset
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "Tools"))
 
 from ExportWebDataset import export
-from MarioCTraining import atomic_save, create_run_directory, dataset_files, evaluate, main, train
+from MarioCTraining import atomic_save, create_run_directory, dataset_files, evaluate, main, make_loader, train
+from WebDatasetLoader import load_local_dataset
 
 
 class TinyModel(nn.Module):
@@ -29,6 +32,15 @@ class TinyModel(nn.Module):
 
     def FreezeFeatures(self) -> None:
         pass
+
+
+class InterruptProbeDataset(Dataset):
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> int:
+        signal.raise_signal(signal.SIGINT)
+        return index
 
 
 class TrainingTests(unittest.TestCase):
@@ -50,7 +62,7 @@ class TrainingTests(unittest.TestCase):
             export(data, self.dataset, 2, 42)
         self.config = {
             "data_dir": str(self.dataset), "device": "cpu", "seed": 42, "epochs": 2,
-            "batch_size": 2, "shuffle_buffer": 3, "save_every": 2, "learning_rate": 0.01,
+            "batch_size": 2, "shuffle_buffer": 3, "save_every": 2, "learning_rate": 0.01, "num_workers": 0,
         }
 
     def initial_state(self) -> dict:
@@ -66,6 +78,15 @@ class TrainingTests(unittest.TestCase):
         return model, torch.optim.Adam(model.parameters(), lr=0.01)
 
     def test_interruption_and_resume_matches_uninterrupted_run(self) -> None:
+        self.assert_resume_matches(0)
+
+    def test_multiworker_interruption_and_resume_matches_uninterrupted_run(self) -> None:
+        self.assert_resume_matches(2)
+
+    def assert_resume_matches(self, num_workers: int) -> None:
+        self.config["num_workers"] = num_workers
+        if num_workers:
+            self.config["epochs"] = 1
         full_dir = self.root / "full"
         resumed_dir = self.root / "resumed"
         full_dir.mkdir()
@@ -101,7 +122,19 @@ class TrainingTests(unittest.TestCase):
         for name, value in full["model"].items():
             torch.testing.assert_close(resumed["model"][name], value, rtol=0, atol=0)
         self.assertTrue((resumed_dir / "best.pth").is_file())
-        self.assertEqual(resumed["epoch"], 2)
+        self.assertEqual(resumed["epoch"], self.config["epochs"])
+
+    def test_multiworker_loader_reads_every_sample_once(self) -> None:
+        from torchvision import transforms
+
+        dataset = load_local_dataset(self.dataset, "train", transform=transforms.ToTensor())
+        loader = make_loader(dataset, batch_size=2, seed=42, num_workers=2)
+        paths = [path for batch in loader for path in batch["json"]["path"]]
+        self.assertCountEqual(paths, [f"train{index}.png" for index in range(5)])
+
+    def test_worker_does_not_handle_ctrl_c(self) -> None:
+        loader = make_loader(InterruptProbeDataset(), batch_size=1, seed=42, num_workers=1)
+        self.assertEqual(next(iter(loader)).item(), 0)
 
     def test_interrupted_validation_saves_completed_training_progress(self) -> None:
         run_dir = self.root / "run"
@@ -111,6 +144,25 @@ class TrainingTests(unittest.TestCase):
             self.assertFalse(train(self.initial_state(), model, optimizer, run_dir, lambda: False))
         saved = torch.load(run_dir / "latest.pth", weights_only=True)
         self.assertEqual((saved["epoch"], saved["batches"], saved["train_count"]), (0, 3, 5))
+
+    def test_predecoded_data_trains_like_png_data(self) -> None:
+        cached = self.root / "predecoded"
+        with contextlib.redirect_stdout(io.StringIO()):
+            export(self.dataset.parent, cached, 2, 42, predecoded=True)
+        results = []
+        for directory, name in ((self.dataset, "original-run"), (cached, "cached-run")):
+            run = self.root / name
+            run.mkdir()
+            state = self.initial_state()
+            state["config"]["data_dir"] = str(directory)
+            state["config"]["epochs"] = 1
+            model, optimizer = self.make_model()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(train(state, model, optimizer, run, lambda: False))
+            results.append(torch.load(run / "latest.pth", weights_only=True))
+        self.assertEqual(results[0]["history"], results[1]["history"])
+        for name, value in results[0]["model"].items():
+            torch.testing.assert_close(value, results[1]["model"][name], rtol=0, atol=0)
 
     def test_metrics_and_empty_validation(self) -> None:
         model = nn.Identity()
@@ -148,6 +200,7 @@ class TrainingTests(unittest.TestCase):
         args = [
             "MarioCTraining.py", "--data-dir", str(self.dataset), "--initial-weights", str(initial),
             "--runs-dir", str(runs), "--epochs", "1", "--batch-size", "2", "--device", "cpu",
+            "--num-workers", "0",
         ]
         original_step = torch.optim.Adam.step
         interrupted = False
@@ -166,6 +219,9 @@ class TrainingTests(unittest.TestCase):
             latest = runs / "v001" / "latest.pth"
             saved = torch.load(latest, weights_only=True)
             self.assertEqual((saved["epoch"], saved["batches"]), (0, 1))
+            self.assertEqual(saved["config"]["num_workers"], 0)
+            del saved["config"]["num_workers"]
+            torch.save(saved, latest)
             with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001")]):
                 main()
             self.assertEqual(torch.load(latest, weights_only=True)["epoch"], 1)
@@ -179,6 +235,28 @@ class TrainingTests(unittest.TestCase):
             with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", str(runs / "v001")]):
                 with self.assertRaisesRegex(RuntimeError, "Dataset shards changed"):
                     main()
+
+    def test_cli_default_workers_and_invalid_options(self) -> None:
+        initial = self.root / "initial.pth"
+        torch.save(TinyModel().state_dict(), initial)
+        args = [
+            "MarioCTraining.py", "--data-dir", str(self.dataset), "--initial-weights", str(initial),
+            "--runs-dir", str(self.root / "runs"), "--epochs", "1", "--device", "cpu",
+        ]
+        with mock.patch("MarioCTraining.MarioC", TinyModel), \
+             mock.patch("MarioCTraining.train", return_value=True) as mock_train, \
+             contextlib.redirect_stdout(io.StringIO()):
+            for cpus, expected in ((16, 8), (1, 1), (None, 1)):
+                with self.subTest(cpus=cpus), mock.patch("MarioCTraining.os.cpu_count", return_value=cpus), \
+                     mock.patch.object(sys, "argv", args):
+                    main()
+                    self.assertEqual(mock_train.call_args.args[0]["config"]["num_workers"], expected)
+            with mock.patch.object(sys, "argv", args + ["--num-workers", "-1"]), \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main()
+            with mock.patch.object(sys, "argv", ["MarioCTraining.py", "--resume", "run", "--num-workers", "2"]), \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main()
 
 
 if __name__ == "__main__":

@@ -5,8 +5,14 @@ from datasets import load_dataset
 from PIL import Image
 
 
-def _prepare_sample(sample: dict, transform: Callable | None) -> dict:
-    image = sample["image"].convert("RGB")
+def _prepare_sample(sample: dict, transform: Callable | None, predecoded: bool) -> dict:
+    if predecoded:
+        pixels = sample["image"]
+        if len(pixels) != 224 * 224 * 3:
+            raise ValueError(f"Invalid predecoded RGB image size: {len(pixels)} bytes")
+        image = Image.frombytes("RGB", (224, 224), pixels)
+    else:
+        image = sample["image"].convert("RGB")
     return {"image": transform(image) if transform is not None else image}
 
 
@@ -30,7 +36,11 @@ def load_local_dataset(
         split=split,
         streaming=True,
     )
-    dataset = dataset.rename_columns({"png": "image", "cls": "label"})
+    columns = dataset.column_names
+    if columns is None or ("png" in columns) == ("pixels" in columns):
+        raise ValueError("Dataset must contain exactly one of the png or predecoded pixels fields")
+    predecoded = "pixels" in columns
+    dataset = dataset.rename_columns({"pixels" if predecoded else "png": "image", "cls": "label"})
     if shuffle_buffer:
         dataset = dataset.shuffle(seed=seed, buffer_size=shuffle_buffer)
-    return dataset.map(_prepare_sample, fn_kwargs={"transform": transform})
+    return dataset.map(_prepare_sample, fn_kwargs={"transform": transform, "predecoded": predecoded})

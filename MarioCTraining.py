@@ -64,10 +64,18 @@ def checkpoint(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, 
     atomic_save(state, path)
 
 
-def make_loader(dataset, batch_size: int, seed: int) -> DataLoader:
+def initialize_worker(_worker_id: int) -> None:
+    # Let the training process handle Ctrl+C and checkpoint at a safe boundary.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def make_loader(dataset, batch_size: int, seed: int, num_workers: int) -> DataLoader:
     generator = torch.Generator()
     generator.manual_seed(seed)
-    return DataLoader(dataset, batch_size=batch_size, num_workers=0, generator=generator)
+    return DataLoader(
+        dataset, batch_size=batch_size, num_workers=num_workers,
+        generator=generator, worker_init_fn=initialize_worker,
+    )
 
 
 def evaluate(model: nn.Module, loader: DataLoader, device: torch.device, stopped) -> dict | None:
@@ -122,7 +130,7 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
     while state["epoch"] < config["epochs"]:
         epoch = state["epoch"]
         train_data.set_epoch(epoch)
-        loader = make_loader(train_data, config["batch_size"], config["seed"] + epoch)
+        loader = make_loader(train_data, config["batch_size"], config["seed"] + epoch, config.get("num_workers", 0))
         iterator = iter(loader)
         for _ in range(state["batches"]):
             if stopped():
@@ -157,7 +165,8 @@ def train(state: dict, model: nn.Module, optimizer: torch.optim.Optimizer, run_d
         if state["train_count"] == 0:
             raise ValueError("Training dataset is empty")
         validation = evaluate(
-            model, make_loader(validation_data, config["batch_size"], config["seed"]), device, stopped
+            model, make_loader(validation_data, config["batch_size"], config["seed"], config.get("num_workers", 0)),
+            device, stopped,
         )
         if validation is None:
             checkpoint(state, model, optimizer, latest)
@@ -188,6 +197,10 @@ def main() -> None:
     parser.add_argument("--runs-dir", type=Path, help="Parent directory for versioned runs.")
     parser.add_argument("--epochs", type=int, help="Number of training epochs.")
     parser.add_argument("--batch-size", type=int, help="Training and validation batch size.")
+    parser.add_argument(
+        "--num-workers", type=int,
+        help="Data loader worker processes (default: half of logical CPUs; 0 loads in the main process).",
+    )
     parser.add_argument("--learning-rate", type=float, help="Adam learning rate.")
     parser.add_argument("--shuffle-buffer", type=int, help="Streaming shuffle buffer size; 0 disables shuffle.")
     parser.add_argument("--seed", type=int, help="Random seed.")
@@ -198,7 +211,7 @@ def main() -> None:
     print("CUDA available:", torch.cuda.is_available())
 
     training_options = (
-        "data_dir", "initial_weights", "runs_dir", "epochs", "batch_size",
+        "data_dir", "initial_weights", "runs_dir", "epochs", "batch_size", "num_workers",
         "learning_rate", "shuffle_buffer", "seed", "save_every", "device",
     )
     if args.resume:
@@ -214,6 +227,7 @@ def main() -> None:
             "data_dir": str((args.data_dir or ROOT / "data" / "webdataset").resolve()),
             "epochs": 10 if args.epochs is None else args.epochs,
             "batch_size": 4 if args.batch_size is None else args.batch_size,
+            "num_workers": max(1, (os.cpu_count() or 1) // 2) if args.num_workers is None else args.num_workers,
             "learning_rate": 0.001 if args.learning_rate is None else args.learning_rate,
             "shuffle_buffer": 1000 if args.shuffle_buffer is None else args.shuffle_buffer,
             "seed": 42 if args.seed is None else args.seed,
@@ -223,6 +237,8 @@ def main() -> None:
         }
         if config["epochs"] < 1 or config["batch_size"] < 1 or config["save_every"] < 1:
             parser.error("epochs, batch size and save interval must be positive")
+        if config["num_workers"] < 0:
+            parser.error("num workers cannot be negative")
         if not 0 < config["learning_rate"] < float("inf") or config["shuffle_buffer"] < 0:
             parser.error("learning rate must be finite and positive; shuffle buffer cannot be negative")
         if not 0 <= config["seed"] < 2**32:
@@ -264,7 +280,10 @@ def main() -> None:
 
     previous_handler = signal.signal(signal.SIGINT, request_stop)
     try:
-        print(f"Run: {run_dir} (device: {config['device']})", flush=True)
+        print(
+            f"Run: {run_dir} (device: {config['device']}, data workers: {config.get('num_workers', 0)})",
+            flush=True,
+        )
         completed = train(state, model, optimizer, run_dir, lambda: interrupted)
     finally:
         signal.signal(signal.SIGINT, previous_handler)

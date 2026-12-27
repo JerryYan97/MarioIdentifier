@@ -35,14 +35,54 @@ new one. Use `--data-dir PATH` to select another raw data directory,
 `--shard-size N` to change the number of images per shard, and `--seed N` to
 change the deterministic shuffle within each split. The default output remains
 `data\webdataset` even when `--data-dir` is supplied.
+The exporter processes separate shards in parallel using up to four worker
+processes by default (or fewer if there are fewer CPUs or shards). Use
+`--workers N` to adjust this, or `--workers 1` for sequential processing.
+Smaller shards allow more parallelism, but generate more files. Completion
+messages show elapsed wall time, including validation and disk I/O; actual
+speed depends on image sizes and storage performance.
+
+## Predecoded training cache
+
+To avoid decoding and resizing images every epoch, generate a separate cache
+from the raw images and manifest:
+
+```powershell
+python .\Tools\PrepareTrainingDataset.py
+python .\MarioCTraining.py --data-dir .\data\webdataset-predecoded
+```
+
+The cache retains the manifest's splits, labels, and original paths. Each TAR
+sample stores a `.pixels` field containing uncompressed 224-by-224 RGB uint8
+pixels in row-major, interleaved channel order, plus the same `.cls` and
+`.json` fields as the PNG export. Resize uses bilinear interpolation, matching
+the current training transform; conversion to tensors and normalization
+remain in the training pipeline. The loader detects either format.
+
+The default cache directory is `data\webdataset-predecoded` and must not
+already exist. `--data-dir`, `--output`, `--shard-size`, `--seed`, and
+`--workers` have the same meanings as for the PNG exporter. The exporter stages the cache in a
+temporary directory and publishes it only after successful completion. It
+needs about 150,528 bytes per image, plus TAR and filesystem overhead, and
+the source images and manifest remain unchanged.
+
+Keep the cache fixed during a training run, including resumes. To update the
+dataset, generate a new cache directory and use it for a new run; an existing
+run resumes with its saved dataset path and cannot switch formats. A cache
+reflects the raw files at generation time, so regenerate it after changing
+source images, labels, or split assignments. Offline preprocessing may reduce
+CPU work but can increase disk I/O; compare epoch times to measure the benefit.
 
 Upload the resulting TAR files, not the raw `data` directory, to a Hugging Face
 dataset repository. Check source licensing and permissions before sharing.
+The predecoded cache is intended for this project's loader rather than as a
+portable replacement for the PNG dataset.
 
 ## Local loading
 
 `load_local_dataset` returns a streaming Hugging Face `IterableDataset`; it
-does not download anything. Samples contain `image` (a PIL RGB image unless a
+does not download anything. It accepts both the PNG export and the predecoded
+training cache. Samples contain `image` (a PIL RGB image unless a
 transform is supplied), integer `label`, `json` (original path), and
 WebDataset metadata. Pass a transform that returns tensors before using a
 PyTorch `DataLoader`:
