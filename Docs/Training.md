@@ -73,3 +73,19 @@ before, so that their batch order is not changed.
 Older checkpoints with the former batch-based `--save-every` setting switch to
 five-epoch checkpoints when resumed. Previously saved `best.pth` remains eligible
 as the best model. The old batch-based option is no longer supported.
+
+## Evaluate MarioC
+
+Run final evaluation on the reserved test split with the default
+`models\marioc_current.pth` weights:
+
+```powershell
+python .\MarioCEvaluation.py
+python .\MarioCEvaluation.py .\models\runs\v001\best.pth
+python .\MarioCEvaluation.py --weights .\models\marioc_current.pth --data-dir .\data\webdataset
+```
+
+The evaluator prints loss, accuracy, precision and recall, followed by
+relative manifest paths for false negatives and false positives. Use
+`--split validation` or `--split train` for a diagnostic run; `test` is the
+default.
