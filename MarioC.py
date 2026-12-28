@@ -93,5 +93,5 @@ class MarioC(nn.Module):
         self.requires_grad_(False)
 
         # Unfreeze the whole classifier:
-        # self.classifier.requires_grad_(True)
-        self.classifier[6].requires_grad_(True)
+        self.classifier.requires_grad_(True)
+        # self.classifier[6].requires_grad_(True)
