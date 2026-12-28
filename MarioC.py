@@ -89,9 +89,15 @@ class MarioC(nn.Module):
         torch.save(self.state_dict(), weights_path)
 
     def FreezeFeatures(self)->None:
+        self.requires_grad_(True)
         # Freeze all layers.
-        self.requires_grad_(False)
+        # self.requires_grad_(False)
 
-        # Unfreeze the whole classifier:
-        self.classifier.requires_grad_(True)
+        # # Unfreeze the last 4 convolutional layers
+        # conv_layers = [layer for layer in self.features if isinstance(layer, nn.Conv2d)]
+        # for layer in conv_layers[-4:]:
+        #     layer.requires_grad_(True)
+
+        # # Unfreeze the whole classifier:
+        # self.classifier.requires_grad_(True)
         # self.classifier[6].requires_grad_(True)
