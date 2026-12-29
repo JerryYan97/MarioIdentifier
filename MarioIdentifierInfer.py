@@ -18,9 +18,8 @@ IMAGE_TRANSFORM = transforms.Compose([
 ])
 
 
-def predict_image(model: nn.Module, image_path: Path, device: torch.device) -> float:
-    with Image.open(image_path) as source:
-        image = source.convert("RGB")
+def predict_pil_image(model: nn.Module, source: Image.Image, device: torch.device) -> float:
+    image = source.convert("RGB")
     image_tensor = IMAGE_TRANSFORM(image).unsqueeze(0).to(device)
 
     model.eval()
@@ -29,6 +28,11 @@ def predict_image(model: nn.Module, image_path: Path, device: torch.device) -> f
         if logits.numel() != 1:
             raise ValueError(f"Expected one model output for one image, got {logits.numel()}")
         return torch.sigmoid(logits[0]).item()
+
+
+def predict_image(model: nn.Module, image_path: Path, device: torch.device) -> float:
+    with Image.open(image_path) as source:
+        return predict_pil_image(model, source, device)
 
 
 def main() -> None:

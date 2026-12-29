@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f3eb">
+  <title>Mario Identifier</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="Mario Identifier home">
+        <span class="brand-mark" aria-hidden="true">M<span>.</span></span>
+        <span>Mario <strong>Identifier</strong></span>
+      </a>
+      <span class="header-note"><span class="header-note-dot"></span> A LITTLE IMAGE EXPERIMENT</span>
+    </header>
+
+    <main>
+      <section class="intro" aria-labelledby="page-title">
+        <div class="eyebrow"><span class="sparkle" aria-hidden="true">✦</span> THE QUESTION IS SIMPLE</div>
+        <h1 id="page-title">Is it <em>Mario?</em></h1>
+        <p>One image, one very important question. Drop a picture below and let the model take a look.</p>
+      </section>
+
+      <div class="workspace">
+        <section class="card upload-card" aria-labelledby="upload-title">
+          <div class="card-heading">
+            <div>
+              <span class="section-number">01 / THE IMAGE</span>
+              <h2 id="upload-title">Let's see it.</h2>
+            </div>
+            <span class="heading-icon" aria-hidden="true">↗</span>
+          </div>
+
+          <form id="predict-form">
+            <label class="drop-zone" id="drop-zone" for="image-input">
+              <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="upload-hint">
+              <span class="upload-icon" aria-hidden="true">
+                <svg viewBox="0 0 32 32" fill="none"><path d="M16 21V7m0 0-5 5m5-5 5 5M7 21v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="drop-title">Drop your image here</span>
+              <span class="drop-subtitle">or <span>browse files</span> on your device</span>
+              <span class="file-types" id="upload-hint">JPG, PNG OR WEBP · UP TO 10 MB</span>
+            </label>
+
+            <div class="preview" id="preview" hidden>
+              <img id="preview-image" alt="Preview of selected image">
+              <div class="preview-details">
+                <span class="preview-label">READY TO CHECK</span>
+                <span class="file-name" id="file-name"></span>
+                <span class="file-size" id="file-size"></span>
+              </div>
+              <button type="button" class="remove-button" id="remove-image" aria-label="Remove selected image">×</button>
+            </div>
+
+            <p class="form-message" id="form-message" role="status" aria-live="polite"></p>
+            <button type="submit" class="submit-button" id="submit-button" disabled>
+              <span id="submit-label">Identify image</span><span aria-hidden="true">↗</span>
+            </button>
+          </form>
+          <p class="upload-footnote"><span aria-hidden="true">✳</span> Your image is resized in your browser before it is sent.</p>
+        </section>
+
+        <aside class="side-column">
+          <section class="card result-card" aria-labelledby="result-title" aria-live="polite" aria-atomic="true">
+            <div class="card-heading">
+              <div>
+                <span class="section-number">02 / THE VERDICT</span>
+                <h2 id="result-title">The results.</h2>
+              </div>
+              <span class="result-star" aria-hidden="true">✳</span>
+            </div>
+            <div id="result-empty" class="result-empty">
+              <div class="question-mark" aria-hidden="true">?</div>
+              <p>Nothing to see here <em>yet.</em></p>
+              <span>Upload an image to find out what the model thinks.</span>
+            </div>
+            <div id="result-content" class="result-content" hidden>
+              <span class="result-kicker">THE MODEL THINKS</span>
+              <p class="result-label" id="result-label"></p>
+              <div class="score-heading"><span>Mario score</span><strong id="result-score"></strong></div>
+              <div class="score-track" aria-hidden="true"><div class="score-fill" id="score-fill"></div></div>
+              <p class="result-note">A model estimate, not a guarantee. It can get things wrong.</p>
+            </div>
+          </section>
+
+          <section class="card status-card" aria-labelledby="status-title">
+            <div class="status-heading">
+              <div>
+                <span class="section-number">CONNECTION STATUS</span>
+                <h2 id="status-title">Are we online?</h2>
+              </div>
+              <span class="status-icon" aria-hidden="true">⌁</span>
+            </div>
+            <div class="status-list" aria-live="polite">
+              <div class="status-row"><span>Relay server</span><span class="status-value" id="relay-status" data-state="checking"><i></i>Checking</span></div>
+              <div class="status-row"><span>Model host</span><span class="status-value" id="worker-status" data-state="checking"><i></i>Checking</span></div>
+            </div>
+            <p class="status-note" id="status-note">Checking if everything is ready.</p>
+          </section>
+        </aside>
+      </div>
+
+      <div class="bottom-note"><span class="bottom-star" aria-hidden="true">✦</span><span>MADE FOR THE CURIOUS</span><span class="bottom-line"></span><span>ONE IMAGE AT A TIME</span></div>
+    </main>
+    <footer><span>Mario Identifier</span><span>A small experiment in image recognition.</span></footer>
+  </div>
+</body>
+</html>
