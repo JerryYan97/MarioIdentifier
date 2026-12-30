@@ -2,8 +2,8 @@ Hugging Face Upload Model:
 hf upload USERNAME/mario-identifier .\models\marioc_trained.pth marioc.pth
 
 Hugging Face Upload Data:
-hf upload hf://datasets/JerryJiaruiYan/MarioIdentifierDS ./data
---repo-type dataset --commit-message "Add initial dataset files"
+hf upload hf://datasets/JerryJiaruiYan/MarioIdentifierDS ./data --commit-message "Add initial dataset files"
+
 
 Hugging Face Delete Data/Folder:
 hf repos delete-files JerryJiaruiYan/MarioIdentifierDS ImageNetNotMario/ --repo-type dataset --commit-message "CleanupRawImages"
